@@ -1,12 +1,14 @@
 ---
 layout: post
-title:  "How My Vibecoded Bit-Hack Beat std::string::find (Until It Didn't)"
-date:   2026-11-29
+title:  "SWAR, and When std::string::find Isn't What You Think It Is"
+date:   2026-11-30
 categories: programming optimizations bitwise-operations
 ---
 
-*[You shall not pass!](https://www.youtube.com/watch?v=xvFZjo5PgG0)*
-*- Gandalf* 
+*[I'm tired, boss](https://www.youtube.com/watch?v=xvFZjo5PgG0)*
+*- me after redoing the MSVC investigation*
+
+<img width="75%" src="https://i.redd.it/wfekdensjdtf1.png">
 
 ---
 
@@ -774,7 +776,7 @@ After running breakpoints on all possible variants, my C runtime seems to pick `
 
         % The important part ---
         vpbroadcastb %xmm0, %ymm0
-        vpcmpeqb     (%rdi), %ymm0, %ymm1
+        vpcmpeqb     (%rdi), %ymm0, %ymm1      % uses 256-bit YMM registers!
         vpmovmskb    %ymm1, %eax
         tzcnt        %eax, %eax
         % ---
@@ -796,19 +798,9 @@ While the error message differs from the Windows version, we can notice that the
 I'm going to keep the flaws, however, for this post.
 
 
-# Conclusions
+# Why was my C runtime unvectorized?
 
-Okay, I think we've played enough with `objdump` and `gdb`. You, my dear reader, are probably very tired from looking at all of this archaic "nonsense" that I've provided here. However, here are a few observations to keep in mind for the future:
-- exploiting the bits out of numbers can be **really mind-blowing**
-- using `memcpy` is not a death sentence on performance, since compilers are **very** smart - **don't be 'smart' with pointer tricks!**
-- you have to be *very thorough* when investigating weird results - you probably are missing some **important** information!
-- **knowing your hardware/runtime is probably one of the most important things a dev can do**
-
-<br>
-
-Moreover, even though **the benchmark is somewhat flawed**, it is still very informative about the optimizations, or lack thereof, that come prebuilt with your compiler's C runtime - and about the ever-growing list of differences between Windows's runtimes and Unix-based runtimes.
-
-Actually, after doing a quick investigation, [I've found the following page](https://learn.microsoft.com/en-us/cpp/c-runtime-library/crt-library-features?view=msvc-170&viewFallbackFrom=vs-2019):
+After doing a quick investigation, [I've found the following page](https://learn.microsoft.com/en-us/cpp/c-runtime-library/crt-library-features?view=msvc-170&viewFallbackFrom=vs-2019):
 
 > In Visual Studio 2015, the CRT was refactored into new binaries. The Universal CRT (UCRT) contains the functions and globals exported by the standard C99 CRT library. The UCRT is now a Windows component, and ships as part of Windows 10 and later versions. The static library, DLL import library, and header files for the UCRT are now found in the Windows SDK. 
 
@@ -816,44 +808,121 @@ Actually, after doing a quick investigation, [I've found the following page](htt
 
 Inspecting the tables, the SDK is found in the `ucrtbase.dll` file (remember, in the benchmarks we used `ucrtbase!memchr`!), and the MSVC runtime is found in `vcruntime<version>.dll`.
 
-Doing a quick `objdump` for `vcruntime140.dll` (my version of the file):
+In this regard, the g++ compiler and MSVC Runtime differ. While in libstdc++ uses `memchr` in its `string::find` implementation, it seems that MSVC has 2 different possibilities:
+1. by default, [it uses its own vectorized algorithms](https://learn.microsoft.com/en-us/cpp/standard-library/vectorized-stl-algorithms?view=msvc-170)
+2. by building with `_USE_STD_VECTOR_ALGORITHMS=0`, it defaults back to `memchr` 
+<br><br>
+
+Running the benchmark again with `cl /O2 /std:c++20  /EHsc bench.cpp` (this uses the MSVC STL's manually vectorized implementation)
+
+```
+Size    Pos        SWAR (ns)   Scalar (ns)  str::find (ns)  Scalar/SWAR  find/SWAR  Match
+------------------------------------------------------------------------------------------
+8       first           24.2          23.6            25.8        0.98x      1.07x    True
+8       middle          28.5          28.9            30.1        1.01x      1.06x    True
+8       end             23.0          24.8            24.6        1.08x      1.07x    True
+100     first           28.8          28.4            29.2        0.99x      1.01x    True
+100     middle          25.0          39.6            35.3        1.58x      1.41x    True
+100     end             35.3          75.9            26.2        2.15x      0.74x    True
+1000    first           23.3          22.0            24.8        0.94x      1.06x    True
+1000    middle          73.8         287.6            28.0        3.90x      0.38x    True
+1000    end            116.3         515.2            35.6        4.43x      0.31x    True
+10000   first           23.4          22.6            23.5        0.97x      1.00x    True
+10000   middle         512.9        2727.6           113.8        5.32x      0.22x    True
+10000   end            811.7        4967.6           181.2        6.12x      0.22x    True
+```
+<br>
+
+As we can see, the performance has degraded quite a bit when compared to the WSL runs - **it's performing up to ~2.7x worse.**
+
+Through some disassembly we notice *this version is also using ymm registers:*
+
+```
+0000000140006C10: C5 E5 74 09        vpcmpeqb    ymm1,ymm3,ymmword ptr [rcx]
+0000000140006C45: C5 FD 74 CB        vpcmpeqb    ymm1,ymm0,ymm3
+```
+<br>
+
+From this I can only assume that glibc's implementation is more optimal than MSVC, at least for this benchmark.
+
+Running the benchmark with `cl /D_USE_STD_VECTOR_ALGORITHMS=0 /O2 /std:c++20 /EHsc bench.cpp`
+
+```
+Size    Pos        SWAR (ns)   Scalar (ns)  str::find (ns)  Scalar/SWAR  find/SWAR  Match
+------------------------------------------------------------------------------------------
+8       first           22.9          22.4            22.8        0.98x      1.00x    True
+8       middle          22.0          24.3            24.1        1.10x      1.10x    True
+8       end             23.7          26.5            26.0        1.12x      1.10x    True
+100     first           23.5          23.2            24.9        0.99x      1.06x    True
+100     middle          26.0          42.3            24.6        1.63x      0.95x    True
+100     end             31.4          75.7            26.9        2.41x      0.86x    True
+1000    first           28.8          28.2            28.8        0.98x      1.00x    True
+1000    middle          78.5         302.0            52.6        3.85x      0.67x    True
+1000    end            124.6         588.8            87.7        4.73x      0.70x    True
+10000   first           29.1          28.5            29.1        0.98x      1.00x    True
+10000   middle         608.7        3009.2           361.8        4.94x      0.59x    True
+10000   end           1014.5        6230.0           783.4        6.14x      0.77x    True
+```
+<br>
+
+Doing a quick diasm while running with gdb, we can notice the memchr call:
 
 <details markdown="1">
 <summary>Snippet of vcruntime140!memchr </summary>
 
     {% highlight nasm %}
-    Disassembly of section .text:
-
-        0000000180011e90 <.text+0x10e90>:
-        180011e90:   0f b6 d2                movzx  edx,dl
-        180011e93:   69 d2 01 01 01 01       imul   edx,edx,0x1010101   % editor note: I am validated by Microsoft devs!
-        180011e99:   66 0f 6e c2             movd   xmm0,edx
-        180011e9d:   66 0f 70 c0 00          pshufd xmm0,xmm0,0x0
-        
-        % skipping code
-
-        180011eca:   49 83 f8 20             cmp    r8,0x20
-        180011ece:   72 39                   jb     0x180011f09
-        180011ed0:   66 0f 6f 09             movdqa xmm1,XMMWORD PTR [rcx]
-        180011ed4:   66 0f 74 c8             pcmpeqb xmm1,xmm0      % notice the weird names!
-        180011ed8:   66 48 0f d7 c1          pmovmskb rax,xmm1
-        180011edd:   48 0f bc c0             bsf    rax,rax
-        180011ee1:   75 39                   jne    0x180011f1c
-        180011ee3:   66 0f 6f 49 10          movdqa xmm1,XMMWORD PTR [rcx+0x10]
-        180011ee8:   48 83 c1 10             add    rcx,0x10
-        180011eec:   66 0f 74 c8             pcmpeqb xmm1,xmm0
-        180011ef0:   66 48 0f d7 c1          pmovmskb rax,xmm1
-        180011ef5:   48 0f bc c0             bsf    rax,rax
-        180011ef9:   75 21                   jne    0x180011f1c
-        180011efb:   48 83 c1 10             add    rcx,0x10
-        
-        % some unrolled verification ...
+    Dump of assembler code for function memchr:
+    => 0x00007ff8011b1e90 <+0>:     movzbl %dl,%edx
+        0x00007ff8011b1e93 <+3>:     imul   $0x1010101,%edx,%edx    % I see you MSOFT devs!
+        0x00007ff8011b1e99 <+9>:     movd   %edx,%xmm0
+        0x00007ff8011b1e9d <+13>:    pshufd $0x0,%xmm0,%xmm0        % also notice the XMM registers!
+        0x00007ff8011b1ea2 <+18>:    xor    %eax,%eax
+        0x00007ff8011b1ea4 <+20>:    cmp    $0x20,%r8
+        0x00007ff8011b1ea8 <+24>:    jb     0x7ff8011b1f09 <memchr+121>
+        0x00007ff8011b1eaa <+26>:    mov    %ecx,%eax
+        0x00007ff8011b1eac <+28>:    and    $0xf,%eax
+        0x00007ff8011b1eaf <+31>:    je     0x7ff8011b1ed0 <memchr+64>
+        0x00007ff8011b1eb1 <+33>:    sub    $0x10,%rax
+        0x00007ff8011b1eb5 <+37>:    add    %rax,%r8
+        0x00007ff8011b1eb8 <+40>:    sub    %rax,%rcx
+        0x00007ff8011b1ebb <+43>:    nopl   0x0(%rax,%rax,1)
+        0x00007ff8011b1ec0 <+48>:    cmp    (%rcx,%rax,1),%dl
+        0x00007ff8011b1ec3 <+51>:    je     0x7ff8011b1f1c <memchr+140>
+        0x00007ff8011b1ec5 <+53>:    inc    %rax
+        0x00007ff8011b1ec8 <+56>:    jne    0x7ff8011b1ec0 <memchr+48>
+        0x00007ff8011b1eca <+58>:    cmp    $0x20,%r8
+        0x00007ff8011b1ece <+62>:    jb     0x7ff8011b1f09 <memchr+121>
+        0x00007ff8011b1ed0 <+64>:    movdqa (%rcx),%xmm1
+        0x00007ff8011b1ed4 <+68>:    pcmpeqb %xmm0,%xmm1
+        0x00007ff8011b1ed8 <+72>:    pmovmskb %xmm1,%rax
+        0x00007ff8011b1edd <+77>:    bsf    %rax,%rax
+        0x00007ff8011b1ee1 <+81>:    jne    0x7ff8011b1f1c <memchr+140>
+        0x00007ff8011b1ee3 <+83>:    movdqa 0x10(%rcx),%xmm1
+        0x00007ff8011b1ee8 <+88>:    add    $0x10,%rcx
+        0x00007ff8011b1eec <+92>:    pcmpeqb %xmm0,%xmm1
 
     {% endhighlight %}
 
 </details><br>
 
-We can see that MSVC's version of memchr is vectorized - compared to the SDK version that we've been using so far! While I could do another version of the benchmark now, with this insight in mind, it would probably be very similar to the WSL version, and I am too lazy.
+I can't quite put my finger on what could cause such a performance difference - between WSL's libstdc++, and MSVC's runtime. This can be a point for further investigation.
+
+**But to answer the chapter's question: my initial benchmark was using `ucrtbase!memchr`, which comes by default with Windows, and seems to not make use of vectorization. Of the Windows runtimes I checked, only vcruntime140's memchr is vectorized.**
+
+**MSVC's `string::find` implementation, therefore, is vectorized, either by default (`_USE_STD_VECTOR_ALGORITHMS`), or by the virtue of using vcruntime!memchr. libstdc++'s `string::find` defaults to a memchr call, which in my Windows OS, pointed to UCRT's implementation.**
+
+# Conclusions
+
+Okay, I think we've played enough with `objdump` and `gdb`. You, my dear reader, are probably very tired from looking at all of this archaic "nonsense" that I've provided here. However, here are a few observations to keep in mind for the future:
+- exploiting the bits out of numbers can be **really mind-blowing**
+- using `memcpy` is not a death sentence on performance, since compilers are **very** smart - **don't be 'smart' with pointer tricks!**
+- you have to be *very thorough* when investigating weird results - you probably are missing some **important** information!
+- **knowing your hardware/runtime is probably one of the most important things a dev can do**
+- MSVC is **painful** to use GDB with
+
+<br>
+
+Moreover, even though **the benchmark is somewhat flawed**, it is still very informative about the optimizations, or lack thereof, that come prebuilt with your compiler's C runtime - and about the ever-growing list of differences between Windows's runtimes and Unix-based runtimes.
 
 All in all, I can say that it's been a fun journey to write this entry. It's been one of my first times really understanding what **my** (not Godbolt's) compilers produced - and I've really enjoyed it!
 
