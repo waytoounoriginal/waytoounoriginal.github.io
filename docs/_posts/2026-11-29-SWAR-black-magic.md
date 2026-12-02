@@ -48,7 +48,7 @@ for (; start < string.size(); ++start)
 
 {% endhighlight %}
 
-This is the last pass of a SIMD memchr-like function on a FIX parser I've worked on during the summer.
+This is the last pass of a SIMD memchr-like function on a [FIX parser](https://en.wikipedia.org/wiki/Financial_Information_eXchange) I've worked on during the summer.
 
 Yes, I know exactly what you're gonna say next: **WTF?** That's what I said, at least.
 
