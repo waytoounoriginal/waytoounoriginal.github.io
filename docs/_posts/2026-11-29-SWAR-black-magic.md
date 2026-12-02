@@ -11,15 +11,6 @@ categories: programming optimizations bitwise-operations
 <img width="75%" src="https://i.redd.it/wfekdensjdtf1.png">
 
 ---
-Hello again, esteemed reader! I hope you've had a pleasant, what, **2 months** since my last blog entry?
-
-Well, fear not! I'm here to make sure your appetite for knowledge is, somewhat, satisfied.
-
-In actuality, I've been in a sort of writer's block. For the past few months (summer included) I've been staring into the void of internship-searching, and it stared back at me. Glad to say that's finally over <small>including a rejection after **5 rounds of interviewing**; damned stack ranking</small>.
-
-However, I'm here to talk about the *dark times* - more exactly about an accidental discovery while knee-deep in the *dark times*.
-
-# Context
 
 This past summer, driven in part by ambition, in part by personal spite, I was targeting **HFT internships**. While I had a *sudden* realization by the middle of the summer, I had already gone down the rabbit hole of vibecoding some projects.
 
@@ -57,11 +48,11 @@ for (; start < string.size(); ++start)
 
 {% endhighlight %}
 
+This is the last pass of a SIMD memchr-like function on a FIX parser I've worked on during the summer.
 
 Yes, I know exactly what you're gonna say next: **WTF?** That's what I said, at least.
 
 I do not remember if it was an LLM who wrote that, or if I got inspired by Stack Overflow, but I did not have a clue what the fuck I was doing. That made me do *the bare minimum* and educate myself on the code I would, possibly, have to explain to another human.
-
 
 ---
 ### Editor note:
